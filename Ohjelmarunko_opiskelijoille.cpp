@@ -8,6 +8,10 @@
 /* Lisäohjeita, vinkkejä ja apuja löytyy koodin joukosta */
 /* OPISKELIJA: merkityt kohdat eritoten kannattaa katsoa huolella */
 
+//prosessit ja säikeet ja jaettu muisti eli nuo peruspisteet
+
+
+
 //peruskirjastot mitä tarvii aika lailla aina kehitystyössä
 //OPISKELIJA: lisää tarvitsemasi peruskirjastot
 #include <iostream>
@@ -24,6 +28,11 @@
 #include <sys/wait.h>
 #include <semaphore.h>
 #include <pthread.h> //pthread perussäiemäärittelyt
+#include <mutex>
+#include <sys/ipc.h>
+#include <cstring>
+#include <unistd.h>
+#include <sys/mman.h>
 using namespace std;
 
 //kaikkialla tarvittavat tunnisteet  määritellään globaalilla alueella
@@ -39,6 +48,10 @@ using namespace std;
 //definet voi jättää globaalille alueelle, ne on sitten tiedossa koko tiedostossa
 #define KORKEUS 100 //rivien määrä alla
 #define LEVEYS 100 //sarakkaiden määrä alla
+
+#define SHM_NAME "/labyrintti_shm" //jaettu muistialue
+int (*shared_labyrintti)[KORKEUS][LEVEYS] = nullptr;
+
 int labyrintti[KORKEUS][LEVEYS] = {
     {1,3,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1},
     {1,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,2,0,2,0,0,0,0,1,0,0,0,1,0,0,0,1,0,0,2,0,0,0,0,0,0,1,0,0,0,1,0,0,0,0,0,0,2,0,0,1,0,0,0,1,0,0,2,0,0,0,0,1,0,0,0,0,0,0,0,0,0,0,0,1,0,0,0,0,0,0,0,1,0,0,0,1,0,0,0,1,1},
@@ -209,7 +222,8 @@ struct Karttavirhe {
 //tämä on esittely aloitusalgoritmifunktiolle mitä siis kutsutaan oli kyseessä prosessi eli säietoteutus
 //tällä hetkellä palauttaa kyseisen rotan liikkujen määrän labyrintin selvittämiseksi
 //OPISKELIJA: yhtenä mielenkiintoisena haasteena voisi olla liikkujen määrän optimointi rottien yhteistyötä kehittämällä
-int aloitaRotta();
+int aloitaRotta(int id);
+void* aloitaRotta_thread(void* arg);  //ESIDEKLAROINTI kääntäjää varten
 
 //OPISKELIJA: lisää tarvittavat muut funktioesittelyt tähän niin koodin järjestykellä tiedostossa ei ole merkitystä
 
@@ -424,7 +438,10 @@ LiikkumisSuunta doRistaus(Sijainti risteyssijainti, LiikkumisSuunta prevDir, aut
 //parametrina tässä siis voi/pitää antaa esimerkiksi että ollaanko prosessina vai threadinä liikkeellä
 //kuljeta parametria/parametreja tarvittavissa paikoissa ohjelmassa
 //ohjelman lopussa reitti vektorissa (käsitellään pinona) on oikean reitin risteykset ainoastaan
-int aloitaRotta(){
+
+
+
+int aloitaRotta(int id){
     int liikkuCount=0;
     vector<Ristaus> reitti; //pinona käytettävä rotan kulkema reitti (pinossa kuljetut risteykset)
     Sijainti rotanSijainti = findBegin(); //hae labyrintin alku
@@ -507,13 +524,133 @@ int aloitaRotta(){
     //ohjelman lopuksi palautetaan liikkujen määrä rottakohtaisesti
     //OPISKELIJA: voisit muuttaa paluuarvon rakenteeksi jossa olisi liikkujen määrän lisäksi myös oikea reitti eli jäljelle jäänyt risteyspino, pystyt sitten käyttämään sitä prosesseissa tai säikeissä
     return liikkuCount;
+    //return nullptr;
+
+}
+void luoRottaProsessit(int maara) {
+    int yhteensa = 0; //prosessirotta toteutus
+
+    for (int i = 0; i < maara; ++i) {
+    pid_t pid = fork();
+
+    if (pid == 0) {
+    int tulos = aloitaRotta(i + 1);
+    cout << "Prosessi " << getpid() << " (rotta " << i + 1 
+    << ") sai liikkuCount=" << tulos << endl;
+    exit(tulos); 
+    } 
+    else if (pid < 0) {
+    cout << "fork epäonnistui!" << endl;
+    }
+    }
+
+    int status;
+    while (wait(&status) > 0) {
+    if (WIFEXITED(status)) {
+    yhteensa += WEXITSTATUS(status);
+    }
+    }
+}
+void* aloitaRotta_thread(void* arg) {
+    int id = *(int*)arg;
+    delete (int*)arg;  
+
+    int tulos = aloitaRotta(id);
+    int* ret = new int(tulos);
+    return static_cast<void*>(ret);  
 }
 
+void luoRottaSaikeet(int maara) {
+    pthread_t threads[maara]; //säie rotta toteutus
+    void* retval[maara];
+
+    for (int i = 0; i < maara; ++i) {
+    int* id = new int(i + 1);  
+    pthread_create(&threads[i], nullptr, aloitaRotta_thread, id);
+    }
+
+    int yhteensa = 0;
+    for (int i = 0; i < maara; ++i) {
+    pthread_join(threads[i], &retval[i]);
+    int tulos = *(int*)retval[i];
+    yhteensa += tulos;
+    delete (int*)retval[i];
+    }       
+
+    std::cout << "Säikeet valmiit " << endl;
+}
+
+
+
+bool create_shared_memory() {
+  //jaetun muistinluomisfunktio
+    int shm_fd = shm_open(SHM_NAME, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR);
+    if (shm_fd == -1) {
+    cout << "Virhe shared memoryn luomisessa: "  << endl;
+    return false;
+    }
+    if (ftruncate(shm_fd, sizeof(labyrintti)) == -1) {
+    cout << "Virhe shared memoryn koon asettamisessa: "  << endl;
+    return false;
+    }
+
+    
+    shared_labyrintti = (int (*)[KORKEUS][LEVEYS]) mmap(NULL, sizeof(labyrintti), PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
+    if (shared_labyrintti == MAP_FAILED) {
+    cout << "Virhe shared memoryn liittämisessä: "  << endl;
+    return false;
+    }
+    
+    std::memcpy(shared_labyrintti, labyrintti, sizeof(labyrintti));
+    return true;
+}
+//shared memory alue tuhoamisfunktio
+void cleanup_shared_memory() {
+    if (munmap(shared_labyrintti, sizeof(labyrintti)) == -1) {
+     cout << "Virhe shared memoryn vapauttamisessa: "  << endl;
+    }
+
+    if (shm_unlink(SHM_NAME) == -1) {
+    cout << "Virhe shared memoryn poistamisessa: " << endl;
+    }
+}
+
+
+
+
 //OPISKELIJA: nykyinen main on näin yksinkertainen, tästä pitää muokata se rinnakkaisuuden pohja
-int main(){
-    aloitaRotta();
+int main(int argc, char* argv[]){
+   if (argc != 2) {
+    std::cout << "Käyttö: " << argv[0] << " <--fork|--threads>" << endl;
+    return 1; //rinnakkaisuuden valinta ohjeen mukaisesti 
+    }
+    string valinta = argv[1];  
+
+    int maara;
+    cout << "Montako rottaa haluat käynnistää? "; //rottamäärä
+    cin >> maara;
+    if (valinta == "--fork") {
+        luoRottaProsessit(maara);
+    } 
+    else if (valinta == "--threads") {
+        luoRottaSaikeet(maara);
+    } 
+    else {
+        std::cout << "Virheellinen valinta! Käytä joko '--fork' tai '--threads'." << endl;
+        return 1;
+    }
+
+
+    if (!create_shared_memory()) {
+    return 1;  
+    }
+
+    //aloitaRotta();
     //tämän tulee kertoa että kaikki rotat ovat päässeet ulos labyrintista
     //viimeinen jäädytetty kuva sijaintikartasta olisi hyvä olla todistamassa sitä
-    std::cout << "Kaikki rotat ulkona!" << endl;
+    std::cout << "Kaikki rotat ulkona!" << endl;   
+
+cleanup_shared_memory(); //shared memory poisto
+
     return 0;
 }
